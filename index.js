@@ -1369,49 +1369,384 @@ function updateReportUI(customFileName) {
   if (densEl) densEl.innerText = `${currentCase.vesselDensity}%`;
 }
 
+// Extract live clinical report fields from the DOM
+function collectClinicalReportData() {
+  syncPatientReportValues();
+
+  const text = (id, fallback = '') => {
+    const el = document.getElementById(id);
+    return el ? el.innerText.trim() : fallback;
+  };
+
+  // Read Image Quality text from the report grid item containing "Image Quality:"
+  let imageQuality = 'Passed Quality Verification';
+  document.querySelectorAll('#reportPaper .report-item').forEach(item => {
+    if (item.innerText.includes('Image Quality:')) {
+      imageQuality = item.innerText.replace('Image Quality:', '').trim();
+    }
+  });
+
+  return {
+    patientName: text('repPatientName', document.getElementById('inputPatientName')?.value?.trim() || 'Patient'),
+    contactNo: text('repContactNumber', document.getElementById('inputContactNumber')?.value?.trim() || 'N/A'),
+    patientId: text('repPatientId', text('previewId', 'PID-DR-2026-0842')),
+    ageGender: text('repAgeGender', '23 Yrs / Male'),
+    examFile: text('repFile', 'retinal_scan.jpg'),
+    imageQuality,
+    vesselDensity: `${text('vesselDensityVal2', '11.4%')} of retinal field`,
+    clinician: text('repClinician', 'Dr. Rishi Kumar (Optometrist / Clinician)'),
+    assessmentDate: text('repDate2', new Date().toISOString().split('T')[0]),
+    reportDate: text('repDate', new Date().toISOString().split('T')[0]),
+    clinicalNotes: text('repNotes', ''),
+    stage: text('repStage', 'Grade 0: No Diabetic Retinopathy'),
+    confidence: text('repConfidence', '96.8%'),
+    anyDr: text('repAnyDr', '3.2%'),
+    referableProb: text('repReferableProb', '1.1%'),
+    referableStatus: text('repReferable', 'NEGATIVE (No DR)'),
+    triagePlan: text('repTriage', 'Routine annual diabetic eye screening recommended.')
+  };
+}
+
+// Normalize characters unsupported by built-in PDF Helvetica Type1 fonts
+function sanitizePdfText(str) {
+  return String(str || '')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/\u2022/g, '|')
+    .replace(/\u03C4/g, 'tau')
+    .replace(/\u2265/g, '>=')
+    .replace(/\u2264/g, '<=')
+    .replace(/[^\x20-\x7E]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// Generate crisp vector Clinical Report PDF using jsPDF (no html2canvas screenshot issues)
+function generatePdfWithJsPDF(data, filename) {
+  const JsPdfCtor = (window.jspdf && window.jspdf.jsPDF) || window.jsPDF;
+  if (!JsPdfCtor) return false;
+
+  const doc = new JsPdfCtor({ unit: 'mm', format: 'a4', orientation: 'portrait' });
+  const pageWidth = 210;
+  const margin = 16;
+  const contentWidth = pageWidth - margin * 2;
+  const colGap = 8;
+  const colWidth = (contentWidth - colGap) / 2;
+  let y = 18;
+
+  // Header
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(15);
+  doc.setTextColor(15, 23, 42);
+  doc.text('OPHTHALMIC RETINAL SCREENING REPORT', margin, y);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  doc.setTextColor(71, 85, 105);
+  doc.text('Department of Computer Applications | IILM University', margin, y + 6);
+
+  doc.setFontSize(8.5);
+  doc.setTextColor(100, 116, 139);
+  doc.text('System: EfficientNetB0 AI v1.0', pageWidth - margin, y, { align: 'right' });
+  doc.text(`Date: ${sanitizePdfText(data.reportDate)}`, pageWidth - margin, y + 5, { align: 'right' });
+
+  y += 11;
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.6);
+  doc.line(margin, y, pageWidth - margin, y);
+  y += 9;
+
+  // Helper to draw a labeled field inside a given x/width and return its rendered height
+  const drawField = (label, value, x, topY, maxW) => {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(15, 23, 42);
+    const labelText = `${label}: `;
+    const labelW = doc.getTextWidth(labelText);
+    doc.text(labelText, x, topY);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(51, 65, 85);
+    const valStr = sanitizePdfText(value);
+    const firstLineMax = Math.max(20, maxW - labelW);
+    const lines = doc.splitTextToSize(valStr, maxW);
+    // If the first wrapped segment fits beside the label, place it inline; otherwise start on next line
+    const inlineLines = doc.splitTextToSize(valStr, firstLineMax);
+    if (inlineLines.length === 1 && doc.getTextWidth(valStr) <= firstLineMax) {
+      doc.text(valStr, x + labelW, topY);
+      return 6.2;
+    }
+    doc.text(lines, x, topY + 4.8);
+    return 4.8 + lines.length * 4.5 + 1.5;
+  };
+
+  // Two-column metadata rows
+  const rows = [
+    [['Patient Name', data.patientName], ['Contact No', data.contactNo]],
+    [['Patient ID', data.patientId], ['Age / Gender', data.ageGender]],
+    [['Exam File', data.examFile], ['Image Quality', data.imageQuality]],
+    [['Vessel Density', data.vesselDensity], ['Clinician', data.clinician]],
+    [['Assessment Date', data.assessmentDate], null]
+  ];
+
+  rows.forEach(([left, right]) => {
+    const hLeft = left ? drawField(left[0], left[1], margin, y, colWidth) : 0;
+    const hRight = right ? drawField(right[0], right[1], margin + colWidth + colGap, y, colWidth) : 0;
+    y += Math.max(hLeft, hRight, 6.5);
+  });
+
+  // Full-width Clinical Notes
+  const notesHeight = drawField('Clinical Notes', data.clinicalNotes, margin, y, contentWidth);
+  y += notesHeight + 5;
+
+  // AI Diagnostic Finding Box
+  const stageText = sanitizePdfText(data.stage);
+  const metricsText = sanitizePdfText(
+    `Confidence: ${data.confidence} | Any DR (Grades 1-4): ${data.anyDr} | Referable DR (rDR, tau=50%): ${data.referableProb}`
+  );
+  const triageStatusText = sanitizePdfText(`Clinical Triage Status: ${data.referableStatus}`);
+
+  const stageLines = doc.splitTextToSize(stageText, contentWidth - 12);
+  const metricsLines = doc.splitTextToSize(metricsText, contentWidth - 12);
+  const statusLines = doc.splitTextToSize(triageStatusText, contentWidth - 12);
+
+  const boxHeight = 12 + stageLines.length * 6 + metricsLines.length * 4.6 + statusLines.length * 4.8 + 4;
+
+  doc.setFillColor(241, 245, 249);
+  doc.rect(margin, y, contentWidth, boxHeight, 'F');
+  doc.setFillColor(37, 99, 235);
+  doc.rect(margin, y, 1.6, boxHeight, 'F');
+
+  let boxY = y + 7;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(30, 64, 175);
+  doc.text('AI Diagnostic Finding (EfficientNetB0):', margin + 6, boxY);
+
+  boxY += 6.5;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13);
+  doc.setTextColor(15, 23, 42);
+  doc.text(stageLines, margin + 6, boxY);
+  boxY += stageLines.length * 5.8;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.2);
+  doc.setTextColor(51, 65, 85);
+  doc.text(metricsLines, margin + 6, boxY);
+  boxY += metricsLines.length * 4.6 + 1;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text(statusLines, margin + 6, boxY);
+
+  y += boxHeight + 10;
+
+  // Clinical Care Recommendation
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text('Clinical Care Recommendation:', margin, y);
+  y += 5.5;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.8);
+  doc.setTextColor(51, 65, 85);
+  const recLines = doc.splitTextToSize(sanitizePdfText(data.triagePlan), contentWidth);
+  doc.text(recLines, margin, y);
+  y += recLines.length * 5 + 12;
+
+  // Footer divider
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.35);
+  doc.setLineDashPattern([2, 2], 0);
+  doc.line(margin, y, pageWidth - margin, y);
+  doc.setLineDashPattern([], 0);
+  y += 7;
+
+  // Footer columns
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.8);
+  doc.setTextColor(100, 116, 139);
+  doc.text('Screening Team:', margin, y);
+  doc.text('Institutional Affiliation:', pageWidth - margin, y, { align: 'right' });
+
+  doc.setFont('helvetica', 'normal');
+  doc.text('Rishi Kumar (25scs2040002265)', margin, y + 4.8);
+  doc.text('Vanshika Pal (25scs2040003225)', margin, y + 9.4);
+  doc.text('Samia Khan (25scs2040003487)', margin, y + 14.0);
+
+  doc.text('IILM University', pageWidth - margin, y + 4.8, { align: 'right' });
+  doc.setFont('helvetica', 'italic');
+  doc.text('Department of Computer Applications', pageWidth - margin, y + 9.4, { align: 'right' });
+
+  doc.save(filename);
+  return true;
+}
+
+// Offline pure-JS PDF 1.4 fallback generator (works without any external CDN library)
+function downloadFallbackVectorPDF(data, filename) {
+  const esc = (s) => sanitizePdfText(s).replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+  const wrap = (str, maxChars) => {
+    const words = sanitizePdfText(str).split(' ');
+    const lines = [];
+    let cur = '';
+    words.forEach(w => {
+      if ((cur + ' ' + w).trim().length > maxChars) {
+        if (cur) lines.push(cur);
+        cur = w;
+      } else {
+        cur = (cur + ' ' + w).trim();
+      }
+    });
+    if (cur) lines.push(cur);
+    return lines.length ? lines : [''];
+  };
+
+  const cmds = [];
+  const addText = (txt, x, y, font = 'F1', size = 10, r = 0.06, g = 0.09, b = 0.16) => {
+    cmds.push(`BT /${font} ${size} Tf ${r} ${g} ${b} rg 1 0 0 1 ${x} ${y} Tm (${esc(txt)}) Tj ET`);
+  };
+
+  let y = 790;
+  addText('OPHTHALMIC RETINAL SCREENING REPORT', 45, y, 'F2', 15);
+  addText('Department of Computer Applications | IILM University', 45, y - 16, 'F1', 9.5, 0.28, 0.33, 0.41);
+  addText(`System: EfficientNetB0 AI v1.0  |  Date: ${data.reportDate}`, 45, y - 30, 'F1', 8.5, 0.39, 0.45, 0.55);
+
+  cmds.push(`0.06 0.09 0.16 RG 1.2 w 45 ${y - 40} m 550 ${y - 40} l S`);
+  y -= 62;
+
+  const fields = [
+    ['Patient Name', data.patientName],
+    ['Contact No', data.contactNo],
+    ['Patient ID', data.patientId],
+    ['Age / Gender', data.ageGender],
+    ['Exam File', data.examFile],
+    ['Image Quality', data.imageQuality],
+    ['Vessel Density', data.vesselDensity],
+    ['Clinician', data.clinician],
+    ['Assessment Date', data.assessmentDate],
+    ['Clinical Notes', data.clinicalNotes]
+  ];
+
+  fields.forEach(([k, v]) => {
+    const lines = wrap(`${k}: ${v}`, 90);
+    lines.forEach((line, idx) => {
+      addText(line, 45, y, idx === 0 ? 'F1' : 'F1', 9.5);
+      y -= 14;
+    });
+    y -= 2;
+  });
+
+  y -= 8;
+  const stageLines = wrap(data.stage, 78);
+  const metricLines = wrap(
+    `Confidence: ${data.confidence} | Any DR: ${data.anyDr} | Referable DR (tau=50%): ${data.referableProb}`,
+    84
+  );
+  const statusLines = wrap(`Clinical Triage Status: ${data.referableStatus}`, 84);
+  const boxH = 26 + stageLines.length * 16 + metricLines.length * 13 + statusLines.length * 14 + 12;
+
+  cmds.push(`0.945 0.961 0.976 rg 45 ${y - boxH} 505 ${boxH} re f`);
+  cmds.push(`0.145 0.388 0.922 rg 45 ${y - boxH} 4 ${boxH} re f`);
+
+  let by = y - 18;
+  addText('AI Diagnostic Finding (EfficientNetB0):', 58, by, 'F2', 10, 0.12, 0.25, 0.69);
+  by -= 18;
+  stageLines.forEach(l => { addText(l, 58, by, 'F2', 12); by -= 16; });
+  metricLines.forEach(l => { addText(l, 58, by, 'F1', 9, 0.2, 0.25, 0.33); by -= 13; });
+  statusLines.forEach(l => { addText(l, 58, by, 'F2', 9.5); by -= 14; });
+
+  y -= boxH + 22;
+  addText('Clinical Care Recommendation:', 45, y, 'F2', 10.5);
+  y -= 15;
+  wrap(data.triagePlan, 90).forEach(l => {
+    addText(l, 45, y, 'F1', 9.5, 0.2, 0.25, 0.33);
+    y -= 14;
+  });
+
+  y -= 16;
+  cmds.push(`0.8 0.84 0.88 RG 0.8 w 45 ${y} m 550 ${y} l S`);
+  y -= 16;
+  addText('Screening Team: Rishi Kumar (25scs2040002265) | Vanshika Pal (25scs2040003225) | Samia Khan (25scs2040003487)', 45, y, 'F1', 8.2, 0.39, 0.45, 0.55);
+  addText('Institutional Affiliation: IILM University - Department of Computer Applications', 45, y - 13, 'F1', 8.2, 0.39, 0.45, 0.55);
+
+  const stream = cmds.join('\n');
+  const objects = [
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>\nendobj\n',
+    '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+    '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n',
+    `6 0 obj\n<< /Length ${stream.length} >>\nstream\n${stream}\nendstream\nendobj\n`
+  ];
+
+  let pdf = '%PDF-1.4\n';
+  const offsets = [0];
+  objects.forEach(obj => {
+    offsets.push(pdf.length);
+    pdf += obj;
+  });
+  const xrefOffset = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i <= objects.length; i++) {
+    pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
+
+  const blob = new Blob([pdf], { type: 'application/pdf' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 // Download Clinical Report as PDF
 function downloadReportPDF() {
-  const reportElement = document.getElementById('reportPaper');
-  const patientName = document.getElementById('inputPatientName')?.value || 'Patient';
-  const cleanName = patientName.trim().replace(/[^a-zA-Z0-9]/g, '_');
-  const patientId = document.getElementById('inputPatientId')?.value || 'ID';
+  const data = collectClinicalReportData();
+  const cleanName = data.patientName.replace(/[^a-zA-Z0-9]/g, '_') || 'Patient';
+  const cleanId = data.patientId.replace(/[^a-zA-Z0-9_-]/g, '_') || 'ID';
+  const filename = `DR_Clinical_Report_${cleanName}_${cleanId}.pdf`;
+
   const btn = document.getElementById('btnDownloadPDF');
+  const originalText = btn ? btn.innerHTML : '';
 
-  const filename = `DR_Clinical_Report_${cleanName}_${patientId}.pdf`;
+  if (btn) {
+    btn.innerHTML = '⏳ Generating PDF...';
+    btn.disabled = true;
+  }
 
-  if (typeof html2pdf !== 'undefined') {
-    const originalText = btn ? btn.innerHTML : '';
-    if (btn) {
-      btn.innerHTML = '⏳ Generating PDF...';
-      btn.disabled = true;
+  try {
+    const usedJsPdf = generatePdfWithJsPDF(data, filename);
+    if (!usedJsPdf) {
+      downloadFallbackVectorPDF(data, filename);
     }
 
-    const opt = {
-      margin: [10, 10, 10, 10],
-      filename: filename,
-      image: { type: 'jpeg', quality: 0.98 },
-      html2canvas: { scale: 2, useCORS: true, letterRendering: true },
-      jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
-    };
-
-    html2pdf().set(opt).from(reportElement).save().then(() => {
-      if (btn) {
-        btn.innerHTML = '✅ PDF Downloaded';
-        setTimeout(() => {
-          btn.innerHTML = originalText;
-          btn.disabled = false;
-        }, 2000);
-      }
-    }).catch(err => {
-      console.warn('html2pdf generation error, falling back to browser print:', err);
-      if (btn) {
+    if (btn) {
+      btn.innerHTML = '✅ PDF Downloaded';
+      setTimeout(() => {
         btn.innerHTML = originalText;
         btn.disabled = false;
-      }
+      }, 2000);
+    }
+  } catch (err) {
+    console.warn('Primary PDF generation failed, using built-in vector fallback:', err);
+    try {
+      downloadFallbackVectorPDF(data, filename);
+    } catch (fallbackErr) {
+      console.error('Fallback PDF failed, opening print dialog:', fallbackErr);
       window.print();
-    });
-  } else {
-    window.print();
+    }
+    if (btn) {
+      btn.innerHTML = originalText;
+      btn.disabled = false;
+    }
   }
 }
 

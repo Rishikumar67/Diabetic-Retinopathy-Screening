@@ -1159,33 +1159,56 @@ body {
    PRINT & PDF EXPORT STYLING
    ===================================================================== */
 @media print {
-  body {
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+
+  html, body {
     background: #FFFFFF !important;
     color: #0F172A !important;
     background-image: none !important;
+    overflow: visible !important;
+    height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
   
   .site-header,
   .hero-section,
+  #screening,
   .workspace-grid,
   .section:not(#report),
+  #report .section-header,
   .report-actions,
   .site-footer,
   #patientFormCard {
     display: none !important;
   }
   
-  #report {
+  #report,
+  #report .container {
     padding: 0 !important;
+    margin: 0 !important;
     border: none !important;
+    max-width: 100% !important;
+    width: 100% !important;
   }
   
   .report-paper {
+    display: block !important;
     box-shadow: none !important;
-    padding: 20px 0 !important;
+    padding: 0 !important;
     max-width: 100% !important;
+    width: 100% !important;
     border: none !important;
+    border-radius: 0 !important;
     margin: 0 !important;
+    background: #FFFFFF !important;
+    color: #0F172A !important;
+    break-inside: avoid;
   }
 }
 
